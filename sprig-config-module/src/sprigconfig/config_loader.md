@@ -14,7 +14,7 @@ SprigConfig aims to reproduce the power and ergonomics of Spring Boot–style co
 
 * Loads a base configuration (`application.<ext>`)
 * Applies a runtime profile overlay (`application-<profile>.<ext>`)
-* Expands `${ENV}` variables inside configuration files
+* Expands `${ENV}` variables in parsed string values (optionally restricted by `env_allowlist`)
 * Follows recursive `imports:` statements across multiple files
 * Detects circular imports
 * Deep-merges structures with clear override semantics
@@ -210,9 +210,20 @@ Resolves an import path by appending the active format's extension if not alread
 
 ---
 
-### `_expand_env(text: str)`
+### `_expand_env_value(value)` / `_expand_env(text: str)`
 
-Substitutes `${VAR}` or `${VAR:default}` expressions using environment variables before parsing. Works across all supported formats.
+Substitutes `${VAR}` or `${VAR:default}` expressions **after parsing**, inside string values only (recursively through mappings and lists). Keys and `imports` entries are never expanded, and substituted text is not re-scanned, so a replacement can never change document structure. Works identically across YAML, JSON, and TOML.
+
+* Unset variable without default: the literal `${VAR}` text is kept.
+* `env_allowlist` (constructor / `load_config` / `ConfigSingleton.initialize`): when given, only exact names or `PREFIX*` entries are expanded; everything else stays literal. `None` (default) allows all names. An empty list expands nothing.
+* `APP_SECRET_KEY` is never expanded.
+* Expanded values are not written to `_meta`, import traces, or error messages.
+
+**Migration:** because expansion is post-parse, a value is always a string. `port: ${PORT}` yields `"8080"`, not `8080`; bare `${VAR}` outside a string (for example JSON `"port": ${PORT}` or TOML `port = ${PORT}`) is no longer valid syntax, and multi-line or structured environment values are no longer interpreted as YAML/JSON/TOML.
+
+### Profile and path validation
+
+`profile` must match `^[A-Za-z0-9][A-Za-z0-9_.-]*$`, be at most 64 characters, and contain no `..`; otherwise `ConfigLoadError` is raised without echoing the value. The root and profile files get the same resolved-path containment check as imports (symlinks leaving the config directory are rejected). An `APP_CONFIG_DIR` containing control characters is rejected.
 
 ---
 

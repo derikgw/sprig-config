@@ -10,6 +10,7 @@ failure mode.
 
 | Module | Scope |
 |---|---|
+| [`test_secret_memory.py`](./test_secret_memory.py) | Best-effort memory hygiene: `SecretBuffer`/key buffers are wiped, plaintext is not cached, key providers enforce their rules. Does not show that no other copy of a secret exists in the process. |
 | [`test_guarantees.py`](./test_guarantees.py) | Property-based checks for secret serialization/reveal behavior, singleton secret preservation, and import path boundaries, including symlink escapes and encoded lookalikes. |
 | [`test_known_findings.py`](./test_known_findings.py) | Issue #41 regressions, including synthetic-marker checks for parser, CLI, binding, and instantiation diagnostics. Open findings remain strict expected failures by default. |
 | [`test_runner.py`](./test_runner.py) | Tests that scanner and dependency-audit gates distinguish clean results, findings, and incomplete or failed scans. |

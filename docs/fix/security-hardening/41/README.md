@@ -42,11 +42,11 @@ Evidence: `sprig-config-module/src/sprigconfig/config_loader.py`, `_load_file()`
 
 Checklist:
 
-- [ ] Define substitution semantics and the trust required for replacement values.
-- [ ] Prefer substitution within parsed scalar values so replacements cannot introduce document structure.
-- [ ] Verify replacements cannot introduce keys, imports, or `_target_` entries.
-- [ ] Test and document YAML, JSON, and TOML behavior, including quoting, newlines, defaults, missing variables, and resulting types.
-- [ ] Assess compatibility with existing substitution usage before changing behavior.
+- [x] Define substitution semantics and the trust required for replacement values.
+- [x] Prefer substitution within parsed scalar values so replacements cannot introduce document structure.
+- [x] Verify replacements cannot introduce keys, imports, or `_target_` entries.
+- [x] Test and document YAML, JSON, and TOML behavior, including quoting, newlines, defaults, missing variables, and resulting types.
+- [x] Assess compatibility with existing substitution usage before changing behavior.
 
 ## 3. Root/profile file containment — Conditional Low
 
@@ -58,12 +58,14 @@ Evidence: `sprig-config-module/src/sprigconfig/config_loader.py`, `load()` at li
 
 Checklist:
 
-- [ ] Define the directory-confinement contract for root, profile, and imported files.
-- [ ] Validate profile names against the supported profile syntax.
-- [ ] Apply resolved-path containment to root/profile files if confinement is the intended contract.
-- [ ] Decide and document the policy for root/profile symlinks.
+- [x] Define the directory-confinement contract for root, profile, and imported files.
+- [x] Validate profile names against the supported profile syntax.
+- [x] Apply resolved-path containment to root/profile files if confinement is the intended contract.
+- [x] Policy: root/profile symlinks must resolve inside the config directory.
 - [x] Add real filesystem regression tests for profile traversal and symlinks using synthetic files (strict expected failures until hardening).
-- [ ] Verify normal profiles, extension aliases, and in-directory imports continue working.
+- [x] Verify normal profiles, extension aliases, and in-directory imports continue working.
+
+Resolved: expansion now runs after parsing on string values only (keys and `imports` excluded), with an optional `env_allowlist`, `APP_SECRET_KEY` never expandable, strict profile validation, and containment checks for root/profile files. See `security_tests/test_env_expansion.py`.
 
 ## 4. Dynamic instantiation trust boundary — Architectural concern
 

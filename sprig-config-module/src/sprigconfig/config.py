@@ -151,7 +151,7 @@ class Config(Mapping):
         if isinstance(obj, LazySecret):
             if reveal_secrets:
                 try:
-                    return obj.get()
+                    return obj._reveal_str()
                 except Exception as e:
                     raise ConfigLoadError(
                         f"Failed to decrypt LazySecret during to_dict(): {e}"

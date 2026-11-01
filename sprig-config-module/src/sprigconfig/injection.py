@@ -130,7 +130,7 @@ class ConfigValue:
         if isinstance(value, LazySecret):
             if self.decrypt:
                 try:
-                    value = value.get()  # Auto-decrypt
+                    value = value._reveal_str()  # Auto-decrypt
                 except Exception:
                     raise ConfigLoadError(
                         f"Failed to decrypt LazySecret for key '{self.key}'\n"
@@ -192,7 +192,7 @@ class ConfigValue:
         if isinstance(value, LazySecret):
             if self.decrypt:
                 try:
-                    value = value.get()  # Auto-decrypt
+                    value = value._reveal_str()  # Auto-decrypt
                 except Exception:
                     raise ConfigLoadError(
                         f"Failed to decrypt LazySecret for key '{self.key}'\n"

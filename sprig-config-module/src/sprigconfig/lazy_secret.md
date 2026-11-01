@@ -194,3 +194,47 @@ It is one of the foundational security components of SprigConfig and ensures tha
 
 ---
 
+
+
+---
+
+## Memory hygiene and key providers (1.5.0)
+
+Python cannot guarantee erasure; these measures narrow the exposure window.
+
+**Revealing secrets**
+
+```python
+with secret.reveal() as buf:          # SecretBuffer, overwritten on exit
+    client.login(password=buf.view()) # zero-copy memoryview
+```
+
+* Plaintext is **never cached** on `LazySecret`; each reveal decrypts again.
+* `SecretBuffer` hides its contents from `repr`/`str`/format, cannot be pickled or copied, and is zeroed on exit, on `wipe()`, and on garbage collection.
+* `buf.decode()` / `buf.to_bytes()` and `LazySecret.get()` / `str()` return immutable copies that cannot be wiped. `get()` and `str()` now emit `DeprecationWarning`.
+* The bytes object returned by `cryptography` is overwritten (CPython only), as are Fernet's derived key bytes.
+
+**Master key**
+
+The key is fetched from a `KeyProvider` for every decryption into a `bytearray` that is wiped right afterwards. Resolution order: explicit `key=`, deprecated `set_global_key()`, `set_key_provider()`, then `APP_SECRET_KEY`.
+
+| Provider | Notes |
+| --- | --- |
+| `EnvKeyProvider(name, scrub=False)` | `scrub=True` removes the variable from `os.environ` on first read and holds it in a wipeable buffer until `close()`. |
+| `FileKeyProvider(path)` | POSIX: regular file, not a symlink, owned by you, no group/other access (`chmod 600`). |
+| `KeyringKeyProvider(service, username)` | OS keyring; `pip install sprig-config[keyring]`; store with `python -m keyring set sprigconfig master-key`. |
+| your own `KeyProvider` | Implement `get_key() -> bytearray | None` for a KMS or vault. |
+
+```python
+from sprigconfig.lazy_secret import set_key_provider
+from sprigconfig.key_providers import KeyringKeyProvider
+set_key_provider(KeyringKeyProvider())
+```
+
+**What this does not do**
+
+* The OS keyring protects the key at rest and from other users; it cannot stop code in your own process (or running as your user) from requesting it. Python has no in-process access control between classes.
+* Values that originate as `str` (environment, keyring API) leave a copy that cannot be erased.
+* Swap, core dumps and interpreter internals are out of reach; disable core dumps and use encrypted swap for stronger guarantees.
+
+Deprecated: `set_global_key()` and `ensure_key_from_env()` (they hold the key for the process lifetime).

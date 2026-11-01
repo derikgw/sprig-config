@@ -44,7 +44,13 @@ from .instantiate import instantiate
 # Backward-compatible load_config()
 # ---------------------------------------------------------------------------
 
-def load_config(*, profile: str, config_dir: Path = None, schema: type | None = None):
+def load_config(
+    *,
+    profile: str,
+    config_dir: Path = None,
+    schema: type | None = None,
+    env_allowlist=None,
+):
     """
     Legacy-compatible convenience function.
 
@@ -58,7 +64,12 @@ def load_config(*, profile: str, config_dir: Path = None, schema: type | None = 
 
     This function delegates entirely to ConfigLoader.
     """
-    loader = ConfigLoader(config_dir=config_dir, profile=profile, schema=schema)
+    loader = ConfigLoader(
+        config_dir=config_dir,
+        profile=profile,
+        schema=schema,
+        env_allowlist=env_allowlist,
+    )
     cfg = loader.load()
 
     if not isinstance(cfg, Config):

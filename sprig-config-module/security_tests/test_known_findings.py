@@ -4,8 +4,6 @@ Open findings remain strict xfails; resolved findings run as normal regression
 tests. SECURITY_ENFORCE_KNOWN=1 makes every remaining case a normal test.
 """
 import os
-import subprocess
-import sys
 import traceback
 
 import pytest
@@ -31,46 +29,6 @@ known = pytest.mark.xfail(
     reason="Known hardening gap tracked in https://github.com/derikgw/sprig-config/issues/41",
 )
 MARKER = "SYNTHETIC_SECURITY_MARKER"
-
-
-def test_yaml_errors_do_not_disclose_expanded_values(tmp_path, monkeypatch):
-    monkeypatch.setenv("SPRIG_SECURITY_TEST_VALUE", MARKER + '"broken')
-    (tmp_path / "application.yaml").write_text('password: "${SPRIG_SECURITY_TEST_VALUE}"\n')
-    with pytest.raises(ConfigLoadError) as error:
-        ConfigLoader(tmp_path, "test").load()
-    formatted = "".join(traceback.format_exception(error.value))
-    assert MARKER not in str(error.value)
-    assert MARKER not in formatted
-    assert "line 1" in str(error.value)
-    assert "column" in str(error.value)
-
-
-def test_cli_parse_errors_do_not_disclose_expanded_values(tmp_path, monkeypatch):
-    monkeypatch.setenv("SPRIG_SECURITY_TEST_VALUE", MARKER + '"broken')
-    (tmp_path / "application.yml").write_text(
-        'password: "${SPRIG_SECURITY_TEST_VALUE}"\n'
-    )
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "sprigconfig.cli",
-            "dump",
-            "--config-dir",
-            str(tmp_path),
-            "--profile",
-            "dev",
-        ],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 2
-    assert MARKER not in result.stdout
-    assert MARKER not in result.stderr
-    assert "line 1" in result.stderr
-    assert "column" in result.stderr
 
 
 def test_json_parser_errors_do_not_disclose_source_text():
@@ -154,7 +112,6 @@ def test_instantiate_constructor_errors_do_not_disclose_values():
     assert "LeakingConstructor" in str(error.value)
 
 
-@known
 def test_scalar_substitution_cannot_inject_configuration(tmp_path, monkeypatch):
     monkeypatch.setenv("SPRIG_SECURITY_TEST_VALUE", "demo\nsecurity:\n  enabled: false")
     (tmp_path / "application.yaml").write_text("label: ${SPRIG_SECURITY_TEST_VALUE}\n")
@@ -162,7 +119,6 @@ def test_scalar_substitution_cannot_inject_configuration(tmp_path, monkeypatch):
     assert "security" not in cfg
 
 
-@known
 def test_profile_selection_cannot_escape_directory(tmp_path):
     base = tmp_path / "config"
     base.mkdir()
@@ -176,7 +132,6 @@ def test_profile_selection_cannot_escape_directory(tmp_path):
     assert not cfg.get("outside_loaded", False)
 
 
-@known
 def test_root_symlink_cannot_escape_directory(tmp_path):
     base = tmp_path / "config"
     base.mkdir()

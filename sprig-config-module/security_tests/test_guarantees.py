@@ -41,7 +41,7 @@ def assert_redacted(original, rendered):
 
 @given(trees)
 def test_safe_serialization_never_decrypts_nested_secrets(tree):
-    with patch.object(LazySecret, "get", side_effect=AssertionError("Unexpected decryption")):
+    with patch.object(LazySecret, "_decrypt_buffer", side_effect=AssertionError("Unexpected decryption")):
         cfg = Config({"root": tree})
         assert_redacted({"root": tree}, cfg.to_dict())
         cfg.dump()  # Also verify the default YAML serialization path.

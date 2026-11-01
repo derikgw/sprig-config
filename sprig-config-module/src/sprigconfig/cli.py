@@ -34,7 +34,7 @@ def _extract_data_for_dump(config, reveal_secrets: bool):
 
     def walk(node):
         if isinstance(node, LazySecret):
-            return node.get() if reveal_secrets else "ENC(**REDACTED**)"
+            return node._reveal_str() if reveal_secrets else "ENC(**REDACTED**)"
         if isinstance(node, dict):
             return {k: walk(v) for k, v in node.items()}
         if isinstance(node, list):

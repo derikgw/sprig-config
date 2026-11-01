@@ -76,11 +76,11 @@ redaction, explicit reveal round trips, import traversal, outside-file symlinks,
 and literal encoded-path lookalikes. Sensitive-diagnostic cases cover parser,
 CLI, binding, and instantiation exceptions.
 
-Three issue #41 cases currently use **strict expected failures**: structural
-substitution, profile traversal, and root symlinks. These are outstanding
-defects/policy gaps, not passing security guarantees. Unexpected errors still
-fail, and fixing a case causes an unexpected pass that requires removing its
-expected-failure annotation. `--strict-known` disables all three annotations.
+The former issue #41 expected failures (structural substitution, profile
+traversal, root symlinks) are fixed and now run as normal regression tests;
+`test_env_expansion.py` adds format, allowlist, secret-key, and profile
+validation cases. No strict expected failures remain; `--strict-known` stays
+available for future ones.
 See the [issue checklist](fix/security-hardening/41/README.md).
 
 ## GitHub Actions

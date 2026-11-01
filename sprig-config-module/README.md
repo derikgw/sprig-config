@@ -79,7 +79,22 @@ ${VAR}
 ${VAR:default}
 ```
 
-Expanded at load time. Missing variables fall back to defaults.
+Expanded at load time, **after** the file is parsed, and only inside string
+values (never in keys or `imports`). A substituted value is always a single
+string and cannot add keys or change document structure; it is not re-scanned.
+A variable that is unset and has no default keeps its literal `${VAR}` text.
+
+By default any environment variable can be expanded, so a configuration
+directory from an untrusted source can copy any process variable into a value.
+Restrict this with an allowlist (exact names, or a trailing `*` for a prefix):
+
+```python
+load_config(profile="prod", config_dir=cfg_dir, env_allowlist=["MYAPP_*", "HOME"])
+```
+
+Names outside the allowlist stay literal. `APP_SECRET_KEY` is never expanded.
+Profile names must match `^[A-Za-z0-9][A-Za-z0-9_.-]*$` (max 64 characters, no
+`..`).
 
 ---
 
@@ -92,7 +107,8 @@ ENC(<ciphertext>)
 
 are mapped to `LazySecret` objects.
 
-- Decryption is lazy (on `.get()`)  
+- Decryption is lazy and uncached; prefer `with secret.reveal() as buf:` (zeroed on exit) over `.get()` (deprecated)  
+- Master key from env, a permission-checked key file, the OS keyring (`sprig-config[keyring]`), or your own `KeyProvider`; fetched per decryption and wiped  
 - Uses global Fernet key via `APP_SECRET_KEY`  
 - Supports global key providers  
 - Secrets redacted during dumps unless explicitly allowed  

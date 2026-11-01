@@ -18,7 +18,7 @@ Responsibilities:
 import os
 import re
 from pathlib import Path
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, Iterable, List, Optional
 
 from .config import Config
 from .lazy_secret import LazySecret
@@ -32,6 +32,12 @@ from .validation import validate_schema
 # ======================================================================
 
 ENV_PATTERN = re.compile(r"\$\{([^}:]+)(?::([^}]*))?\}")
+
+# Never expandable through ${...}, regardless of any allowlist.
+NEVER_EXPAND_ENV = frozenset({"APP_SECRET_KEY"})
+
+PROFILE_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+MAX_PROFILE_LENGTH = 64
 
 SUPPORTED_FORMATS = {"yaml", "json", "toml"}
 
@@ -77,6 +83,22 @@ class ConfigLoader:
             raise ConfigLoadError(f"Unsupported config format: {config_format}")
         return normalized
 
+    @staticmethod
+    def _validate_profile(profile: str) -> str:
+        # The rejected value is deliberately not echoed in the message.
+        if (
+            not isinstance(profile, str)
+            or len(profile) > MAX_PROFILE_LENGTH
+            or PROFILE_PATTERN.fullmatch(profile) is None
+            or ".." in profile
+        ):
+            raise ConfigLoadError(
+                "Invalid profile: must start with a letter or digit, contain only "
+                f"letters, digits, '_', '-' or '.' (no '..'), and be at most "
+                f"{MAX_PROFILE_LENGTH} characters"
+            )
+        return profile
+
     # ------------------------------------------------------------------
     # INIT
     # ------------------------------------------------------------------
@@ -88,6 +110,7 @@ class ConfigLoader:
         *,
         config_format: Optional[str] = None,
         schema: Optional[type] = None,
+        env_allowlist: Optional[Iterable[str]] = None,
     ):
         if config_dir is None:
             env_dir = os.getenv("APP_CONFIG_DIR")
@@ -95,10 +118,20 @@ class ConfigLoader:
                 raise ConfigLoadError(
                     "No config_dir provided and APP_CONFIG_DIR not set"
                 )
+            if any(ord(ch) < 32 or ord(ch) == 127 for ch in env_dir):
+                raise ConfigLoadError(
+                    "APP_CONFIG_DIR contains control characters"
+                )
             config_dir = Path(env_dir)
 
         self.config_dir = Path(config_dir)
-        self.profile = profile
+        self.profile = self._validate_profile(profile)
+
+        if isinstance(env_allowlist, str):
+            env_allowlist = [env_allowlist]
+        self._env_allowlist = (
+            None if env_allowlist is None else tuple(env_allowlist)
+        )
 
         raw_format = (
             config_format
@@ -195,9 +228,16 @@ class ConfigLoader:
         """
         Resolve root config files using format-specific extension aliases.
         """
+        base = self.config_dir.resolve()
         for ext in FORMAT_EXTENSIONS[self.format]:
             candidate = self.config_dir / f"{stem}.{ext}"
             if candidate.exists():
+                try:
+                    candidate.resolve().relative_to(base)
+                except ValueError:
+                    raise ConfigLoadError(
+                        f"Path traversal detected: '{candidate.name}' escapes config directory"
+                    ) from None
                 return candidate
 
         # Default canonical path (for error reporting)
@@ -262,9 +302,8 @@ class ConfigLoader:
         except (OSError, UnicodeError):
             raise ConfigLoadError(f"Unable to read {self.format.upper()} config in {path}") from None
 
-        expanded = self._expand_env(text)
         try:
-            data = self.parser.parse(expanded)
+            data = self.parser.parse(text)
         except ValueError as e:
             raise ConfigLoadError(f"Invalid {self.format.upper()} in {path}: {e}") from None
         except Exception:
@@ -272,14 +311,41 @@ class ConfigLoader:
                 f"Unable to parse {self.format.upper()} config in {path}"
             ) from None
 
-        return data or {}
+        return self._expand_env_value(data or {})
+
+    def _env_allowed(self, name: str) -> bool:
+        if name in NEVER_EXPAND_ENV:
+            return False
+        if self._env_allowlist is None:
+            return True
+        return any(
+            name.startswith(entry[:-1]) if entry.endswith("*") else name == entry
+            for entry in self._env_allowlist
+        )
 
     def _expand_env(self, text: str) -> str:
+        """Expand ${VAR} / ${VAR:default} inside one string scalar (single pass)."""
         def replacer(match):
             var, default = match.groups()
+            if not self._env_allowed(var):
+                return match.group(0)
             return os.getenv(var, default if default is not None else match.group(0))
 
         return ENV_PATTERN.sub(replacer, text)
+
+    def _expand_env_value(self, value: Any) -> Any:
+        """Expand inside string values only, after parsing; keys are never expanded."""
+        if isinstance(value, str):
+            return self._expand_env(value)
+        if isinstance(value, dict):
+            # Imports are literal paths and are never environment-expanded.
+            return {
+                k: (v if k == "imports" else self._expand_env_value(v))
+                for k, v in value.items()
+            }
+        if isinstance(value, list):
+            return [self._expand_env_value(v) for v in value]
+        return value
 
     # ==================================================================
     # IMPORT PROCESSING

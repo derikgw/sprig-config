@@ -31,7 +31,13 @@ class ConfigSingleton:
     # ----------------------------------------------------------------------
 
     @classmethod
-    def initialize(cls, *, profile: str, config_dir: str | Path) -> Config:
+    def initialize(
+        cls,
+        *,
+        profile: str,
+        config_dir: str | Path,
+        env_allowlist=None,
+    ) -> Config:
         # Strict input validation (NEW in RC8)
         if profile is None or str(profile).strip() == "":
             raise ConfigLoadError("Profile must be provided")
@@ -45,7 +51,9 @@ class ConfigSingleton:
                     "Calling initialize() twice is not allowed."
                 )
 
-            loader = ConfigLoader(config_dir=config_dir, profile=profile)
+            loader = ConfigLoader(
+                config_dir=config_dir, profile=profile, env_allowlist=env_allowlist
+            )
             cfg = loader.load()
 
             if not isinstance(cfg, Config):
