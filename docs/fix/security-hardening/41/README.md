@@ -103,7 +103,7 @@ Checklist:
 - [x] Deferred rejection of invalid Fernet ciphertext does not independently establish a confidentiality or integrity failure.
 - [x] Excluding tests from Bandit is a scanning-scope choice, not a vulnerability by itself.
 - [x] Best-effort Python memory cleanup is a documented limitation, not a newly demonstrated vulnerability.
-- [ ] Clarify that default serialization redacts `LazySecret` wrappers, rather than detecting every sensitive plaintext configuration value.
+- [x] Clarify that default serialization redacts `LazySecret` wrappers, rather than detecting every sensitive plaintext configuration value.
 
 ## 6. Conditional dependency advisory — Critical advisory severity
 
@@ -119,6 +119,131 @@ dependency is conditional and absent from the audited CPython environment.
 - [x] Verify the updated complete lockfile audit reports no known vulnerabilities.
 - [ ] Merge the patch and verify GitHub closes the default-branch alert.
 
+## 7. Secret memory and key-provider hardening plan
+
+**Status:** the `1.5.0rc1` implementation is a best-effort baseline, not a
+final security boundary. A follow-up review found that
+`ConfigLoader._inject_secrets()` still passes `APP_SECRET_KEY` directly into
+each `LazySecret`. This can retain a copy of the master key per secret and can
+override a configured provider. Correct this before promoting the release.
+
+### Phase 0 — Establish the security contract
+
+- [ ] Define the threat model: accidental logging, diagnostics, same-process
+  hostile code, same-user hostile processes, memory inspection, swap, core
+  dumps, and compromised host.
+- [ ] State explicitly that pure Python provides best-effort exposure reduction,
+  not guaranteed zeroization or in-process access control.
+- [ ] Define which APIs may return immutable `str`/`bytes` and label them as
+  non-zeroizable compatibility paths.
+- [ ] Define the supported security tiers: compatibility, wipeable in-process
+  buffers, and external/KMS/HSM decryption.
+- [ ] Ensure README, API docs, changelog, and examples use the same guarantees
+  and limitations.
+
+### Phase 1 — Correct key ownership and provider resolution
+
+- [ ] Change `_inject_secrets()` to construct `LazySecret(value)` without
+  reading `APP_SECRET_KEY` or retaining an explicit key.
+- [ ] Verify configured providers are used even when `APP_SECRET_KEY` is set.
+- [ ] Add an integration test proving loaded secrets do not retain a per-secret
+  `_key` buffer.
+- [ ] Preserve explicit constructor keys only for compatibility, document that
+  they remain resident until `zeroize()`, and test that `zeroize()` clears them.
+- [ ] Define provider precedence and make it deterministic:
+  explicit key, intentionally configured provider, then compatibility
+  environment fallback.
+- [ ] Decide whether environment fallback remains enabled by default or becomes
+  opt-in in the next major release.
+- [ ] Ensure provider failures are converted to safe `ConfigLoadError` messages
+  without exception causes, key material, ciphertext, or backend details.
+- [ ] Make provider lifecycle and concurrent access rules explicit; test
+  registration, replacement, clearing, and simultaneous decryptions.
+
+### Phase 2 — Strengthen the provider contract
+
+- [ ] Require every `KeyProvider` to return a fresh, caller-owned mutable
+  buffer, or `None`; reject shared, immutable, malformed, and unexpected
+  values safely.
+- [ ] Validate Fernet key format without including the key in an error.
+- [ ] Keep `EnvKeyProvider(scrub=True)` opt-in unless removing the environment
+  variable is explicitly part of the application contract.
+- [ ] Document that ordinary environment and keyring APIs return immutable
+  strings that the library cannot erase.
+- [ ] Keep `FileKeyProvider` checks for owner-only permissions, regular files,
+  non-symlinks, and current-user ownership; test platform-specific behavior.
+- [ ] Keep `KeyringKeyProvider` optional and test missing packages, unavailable
+  backends, empty entries, and sanitized failures.
+- [ ] Document that an OS keyring protects storage and user boundaries, not
+  code running inside the same Python process.
+- [ ] Add a documented adapter contract for KMS/Vault/HSM providers without
+  requiring the core package to know backend-specific credentials.
+
+### Phase 3 — Make secret consumption safer
+
+- [ ] Keep `LazySecret.reveal()` as the preferred API and ensure its
+  `SecretBuffer` is wiped on normal exit and every exception path.
+- [ ] Test that plaintext is never cached on `LazySecret` and that each reveal
+  refetches or reuses only the explicitly documented key source.
+- [ ] Prevent `SecretBuffer` contents from appearing in `repr`, `str`, format
+  operations, logs, pickles, copies, tracebacks, and equality diagnostics.
+- [ ] Audit `decode()`, `to_bytes()`, `get()`, `str(secret)`, config dumping,
+  CLI reveal, dependency injection, and constructor binding for immutable
+  plaintext copies.
+- [ ] Keep legacy string-returning APIs deprecated and document that warnings
+  do not make returned strings wipeable.
+- [ ] Decide whether string-typed dependency injection remains supported, is
+  explicitly opt-in, or requires a major-version redesign.
+- [ ] Ensure default serialization and metadata never decrypt secrets; test
+  nested mappings, lists, imports, and profile overlays.
+
+### Phase 4 — Review the memory implementation
+
+- [ ] Audit every temporary key, token, plaintext, base64, UTF-8, and Fernet
+  intermediate buffer created during decryption.
+- [ ] Decide whether the CPython-specific `ctypes` overwrite of immutable
+  `bytes` is acceptable; isolate it behind a clearly documented best-effort
+  implementation or remove it in favor of mutable/native secure memory.
+- [ ] Test supported interpreters and platforms separately; never present a
+  CPython-only behavior as a package-wide guarantee.
+- [ ] Document that Python allocators, garbage collection, swap, core dumps,
+  debugger access, and third-party libraries may retain copies.
+- [ ] Add operational guidance for disabling core dumps, protecting swap,
+  limiting debugger access, and avoiding secret-bearing crash reports.
+
+### Phase 5 — Design the stronger security boundary
+
+- [ ] Define a `SecretDecryptor`/external-decryptor abstraction separate from
+  `KeyProvider`, so applications can request plaintext without receiving the
+  Fernet master key.
+- [ ] Evaluate KMS, HSM, OS credential APIs, or a short-lived helper process
+  that performs decryption outside the application process.
+- [ ] Specify the IPC/API boundary, authentication, authorization, replay
+  protection, audit logging, timeout behavior, and plaintext lifetime.
+- [ ] Verify that the stronger provider never places the master key in
+  application memory, environment variables, config objects, logs, or
+  exception messages.
+- [ ] Do not claim that packaging a provider with SprigConfig creates an
+  authorization boundary; the deployment controls the real boundary.
+
+### Phase 6 — Verification and release gates
+
+- [ ] Add regression tests for the loader/provider integration defect before
+  changing the release version.
+- [ ] Add property tests for redaction, buffer wiping, provider failures,
+  concurrent reveals, malformed keys, and exception formatting.
+- [ ] Run the complete functional and security suites with warnings visible.
+- [ ] Run Ruff, type/syntax checks, dependency and lockfile audits, secret
+  scanning, and the configured security-analysis runner.
+- [ ] Review the built wheel contents and verify the optional keyring extra
+  does not become a mandatory runtime dependency.
+- [ ] Update migration notes for post-parse substitution, string-returning
+  APIs, provider setup, and keyring/file permissions.
+- [ ] Build and inspect a new release candidate only after all blocking items
+  above are complete.
+- [ ] Promote to a final release only after a fresh security review confirms
+  the documented guarantees match the implementation.
+
 ## Verification and completion
 
 The review used source inspection and isolated extracted-function checks with synthetic values and mocked filesystem/environment access. The complete package test suite could not run with the available compatible dependencies. No dependencies were installed, credential stores inspected, or repository secrets decrypted during verification. Git history secret scanning and a current dependency vulnerability audit were outside the completed review.
@@ -131,8 +256,9 @@ The review used source inspection and isolated extracted-function checks with sy
 
 Local and GitHub scanning setup is documented in [Security checks](../../../security-testing.md).
 Semgrep and generated security tests supplement the existing Bandit, pip-audit,
-and Gitleaks workflow. Five known issue cases remain explicit strict expected
-failures, and five Semgrep diagnostic-value findings remain visible as warnings.
+and Gitleaks workflow. The issue #41 cases are normal regression tests; future
+expected failures must be listed explicitly and must not be described as
+security guarantees.
 Infrastructure setup does not mark the hardening fixes above complete.
 
 Validation after adding the lockfile audit: 16 tests passed and five documented
