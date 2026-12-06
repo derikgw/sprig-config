@@ -5,3 +5,4 @@ build/
 /config-dump.yml
 /config_dump.yml
 /test_dump.yml
+.security-reports
