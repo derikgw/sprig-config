@@ -1,196 +1,108 @@
-# sprigconfig/lazy_secret.py — Explanation and Purpose
+# `LazySecret`
 
-This document explains the design, purpose, and behavior of the `LazySecret` subsystem in SprigConfig, including global key management and secure secret handling.
+`LazySecret` stores an `ENC(...)` ciphertext and delays decryption until the
+application explicitly requests it. Default configuration serialization keeps
+the wrapper redacted and does not decrypt it.
 
----
+## Preferred API
 
-## 1. What `LazySecret` Is For
-
-Modern applications must store secrets (DB passwords, API tokens, encryption keys) inside configuration files — but they *must not* allow these secrets to appear in logs, stack traces, or debug dumps.
-
-SprigConfig solves this by:
-
-- Allowing encrypted values inside YAML (`ENC(...)`)
-- Deferring decryption until absolutely necessary (“lazy” decryption)
-- Avoiding storing raw secrets in config objects
-- Providing strict, secure key resolution rules
-- Supporting dynamic key providers (rotation, vault-based loading)
-
-`LazySecret` is therefore the security engine of SprigConfig’s configuration system.
-
----
-
-## 2. Why This File Exists
-
-Typical config loaders eagerly parse all values. That is dangerous for secrets:
-
-- A stack trace might log the decrypted value.
-- A `.dump()` operation could accidentally leak credentials.
-- Multiple components might store secrets in unprotected strings.
-- Developers may accidentally print configs and leak sensitive data.
-
-SprigConfig’s philosophy:
-
-### **Secrets should not be decrypted unless explicitly requested.**
-
-This file provides:
-
-- The `LazySecret` class  
-- Global key management  
-- Optional dynamic key provider logic  
-- Validation and safe key resolution  
-- Backward compatibility for legacy calling code  
-
----
-
-## 3. Encrypted Config Format
-
-A secret in YAML looks like:
-
-```yaml
-db:
-  password: ENC(gAAAAABlZx...)
-```
-
-`ConfigLoader` wraps that in a `LazySecret` instance instead of decrypting it.
-
-The ciphertext is stored safely until the application explicitly calls `.get()`.
-
----
-
-## 4. Global Key Management API
-
-### ### `_GLOBAL_KEY`
-Stores a single Fernet key used for decrypting all secrets (unless an explicit key is passed).
-
-### `set_global_key(key: str)`
-Sets and validates the key immediately.
-
-- Ensures the key is non-empty  
-- Ensures the key is a valid base64 Fernet key  
-- Prevents invalid cryptographic material from entering the system  
-
-### `get_global_key()`
-For diagnostics only — never for normal application use.
-
-### `set_key_provider(provider)`
-Allows registering a function that returns a Fernet key dynamically.
-
-Examples:
-
-- Rotating keys
-- Fetching from Vault
-- Loading from secure hardware storage
-
-### `ensure_key_from_env()`
-Utility for lazy initialization based on:
-
-```
-APP_SECRET_KEY=<base64key>
-```
-
-Useful when applications want SprigConfig to initialize itself before loading configs.
-
----
-
-## 5. Key Resolution Rules
-
-The function `_resolve_key()` determines which key to use when decrypting a secret.
-
-Priority order:
-
-1. **Explicit key** passed to the `LazySecret` constructor  
-2. **Global key** previously set  
-3. **Dynamic key provider**, if registered  
-4. **Environment variable** `APP_SECRET_KEY`
-
-If none of these provide a usable key, a `ConfigLoadError` is raised.
-
-### Recursion guard
-If a key provider indirectly triggers more key resolution, the system detects it and throws an error to prevent infinite loops.
-
----
-
-## 6. How `LazySecret` Works
-
-The `LazySecret` class wraps encrypted values and decrypts them only when accessed.
-
-### Constructor
+Use the context manager whenever the consumer can accept a bytes-like value:
 
 ```python
-LazySecret("ENC(gAAAAA...)")
+with secret.reveal() as buffer:
+    client.login(buffer.view())
 ```
 
-It:
+`SecretBuffer`:
 
-- Strips the `ENC(...)` wrapper
-- Stores ciphertext only
-- Does *not* decrypt yet
+- owns a mutable byte buffer;
+- is redacted by `repr`, `str`, and formatting;
+- cannot be copied or pickled;
+- is wiped on normal context exit, exception exit, explicit `wipe()`, and
+  garbage collection.
 
-### `.get()`
+Plaintext is not cached on `LazySecret`; each reveal decrypts again.
+`buffer.view()` is zero-copy. `buffer.decode()` and `buffer.to_bytes()` create
+immutable copies that this library cannot wipe, so avoid them when the
+consumer accepts a buffer.
 
-Returns the decrypted secret value.
+## Legacy compatibility APIs
 
-### `__str__()`
+These APIs remain functional but return or retain material that cannot be
+reliably wiped and emit `DeprecationWarning`:
 
-Also decrypts — but applications should be careful when coercing secrets to strings.
+- `LazySecret.get()` and `str(secret)` return immutable plaintext strings.
+- `ConfigValue(..., decrypt=True)` returns immutable plaintext values.
+- `set_global_key()` and `ensure_key_from_env()` retain a process-global key.
+- `get_global_key()` exposes the process-global key.
+- Implicit `APP_SECRET_KEY` fallback is used when no provider is configured.
 
-### `.zeroize()`
+They are planned for removal in 2.0.0, no earlier than six months after the
+1.5.0 release and after at least two minor releases with migration guidance.
 
-Attempts to overwrite decrypted material in memory:
+## Key resolution
+
+Resolution order is:
+
+1. explicit `key=` passed to `LazySecret` (legacy compatibility);
+2. deprecated process-global key;
+3. configured `SecretDecryptor`;
+4. configured `KeyProvider`;
+5. deprecated implicit `APP_SECRET_KEY` fallback.
+
+Loader-created secrets do not receive or retain `APP_SECRET_KEY`. They resolve
+the configured provider only when revealed.
+
+## Key providers
+
+`KeyProvider.get_key()` must return a fresh, caller-owned `bytearray`, or
+`None`. SprigConfig wipes the returned buffer after each Fernet operation.
+
+Built-in providers:
+
+| Provider | Behavior |
+| --- | --- |
+| `EnvKeyProvider(name, scrub=False)` | Reads an environment variable. `scrub=True` removes it from `os.environ` on first read and retains a wipeable internal copy until `close()`. |
+| `FileKeyProvider(path)` | POSIX requires a regular, non-symlink file owned by the current user with no group/other permissions, such as `chmod 600`. |
+| `KeyringKeyProvider(service, username)` | Uses the optional OS keyring extra: `pip install sprig-config[keyring]`. |
+
+Example:
 
 ```python
-mysecret.zeroize()
+from sprigconfig import KeyringKeyProvider, set_key_provider
+
+set_key_provider(KeyringKeyProvider())
 ```
 
-While Python cannot fully guarantee secure memory handling, this is the best-effort equivalent of clearing sensitive buffers.
+An OS keyring protects the key at rest and from other users. It cannot stop
+code in the same Python process, or code running as the same user, from
+requesting the key.
 
----
+## External decryptor boundary
 
-## 7. Why Lazy Decryption Matters
-
-### **Security benefits**
-
-- Secrets do not appear in config dumps  
-- Logging the config won’t leak passwords  
-- Developers cannot accidentally inspect decrypted values  
-- Secrets remain encrypted in memory until use  
-- Works cleanly with pytest or debugging tools  
-
-### **Operational benefits**
-
-- Supports key rotation  
-- Allows secure runtime environments (e.g., Kubernetes) to inject keys only at startup  
-- Ensures consistent behavior across imports, overlays, and deep merges  
-
----
-
-## 8. Backward Compatibility
-
-Older versions of SprigConfig exposed a symbol named `_key_provider`.  
-To maintain compatibility:
+`SecretDecryptor` is separate from `KeyProvider`. It returns a `SecretBuffer`
+without giving the application process the Fernet master key:
 
 ```python
-if "_key_provider" not in globals():
-    def _key_provider():
-        return os.getenv("APP_SECRET_KEY")
+from sprigconfig import set_secret_decryptor
+
+set_secret_decryptor(decrypt_with_kms_or_helper_process)
 ```
 
-This prevents breaking existing codebases that still reference the legacy name.
+The callable must accept the ciphertext and return a `SecretBuffer`, `bytes`,
+`bytearray`, or `memoryview`. For a real security boundary, the implementation
+should delegate to a KMS, HSM, or authenticated isolated helper process.
+SprigConfig cannot create an authorization boundary merely by packaging a
+provider.
 
----
+## Memory limitations
 
-## 9. Summary
+Python cannot guarantee secret erasure. Environment and keyring APIs return
+immutable strings, cryptographic libraries create internal temporaries, and
+the interpreter, allocator, swap, core dumps, debuggers, and application
+dependencies may retain copies. The CPython-specific overwrite of library-owned
+immutable byte buffers is best effort only and is not a package-wide guarantee.
 
-`lazy_secret.py` provides:
-
-- Secure, lazy secret decryption
-- Strong global key handling
-- Strict validation and error reporting
-- Optional dynamic key resolution
-- Compatibility with older integrations
-
-It is one of the foundational security components of SprigConfig and ensures that configuration-driven applications can handle secrets safely and predictably.
-
----
-
+Applications should disable core dumps, protect swap, limit debugger access,
+avoid secret-bearing crash reports, and prefer an external decryptor when the
+master key must never enter application memory.

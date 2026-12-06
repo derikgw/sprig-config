@@ -4,6 +4,61 @@ All notable changes to **SprigConfig** will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.5.0rc3] — Unreleased
+
+### 🔒 Security
+
+* **Environment substitution no longer changes document structure** — `${VAR}`
+  / `${VAR:default}` are expanded after parsing, inside string values only.
+  Keys and `imports` are never expanded and substituted text is not re-scanned.
+* **`env_allowlist`** — new optional argument on `ConfigLoader`, `load_config`
+  and `ConfigSingleton.initialize` restricts which variables may be expanded
+  (exact names or `PREFIX*`). Default remains permissive. `APP_SECRET_KEY` is
+  never expanded. The permissive default now emits `DeprecationWarning` and is
+  planned for removal in 2.0.0.
+* **Profile validation** — `profile` must match `^[A-Za-z0-9][A-Za-z0-9_.-]*$`
+  (max 64, no `..`); invalid values raise `ConfigLoadError` without echoing the
+  input. `APP_CONFIG_DIR` with control characters is rejected.
+* **Containment** — root and profile files are subject to the same
+  resolved-path check as imports.
+* Parser, binding and instantiate errors no longer include sensitive values.
+* **Configuration graph limits** — YAML aliases are traversed once instead of
+  repeatedly, cyclic graphs are rejected, and depth/node budgets protect
+  environment expansion, imports, secret injection, merging, wrapping, and
+  serialization from resource exhaustion.
+
+### ✨ Added
+
+* **`LazySecret.reveal()`** — context manager yielding a zeroable
+  `SecretBuffer`. Plaintext is no longer cached on `LazySecret`.
+* **Key providers** — `KeyProvider` interface plus `EnvKeyProvider` (optional
+  `os.environ` scrubbing), `FileKeyProvider` (owner-only permissions) and
+  `KeyringKeyProvider` (`pip install sprig-config[keyring]`). The master key is
+  fetched per decryption into a bytearray and wiped afterwards.
+* **External decryptor boundary** — `SecretDecryptor` and
+  `set_secret_decryptor()` allow KMS, HSM, or isolated helper-process
+  integrations to decrypt without placing the Fernet master key in the
+  application process.
+
+### 🗑️ Deprecated
+
+* `LazySecret.get()` / `str(secret)` (return an un-wipeable `str`),
+  `ConfigValue(..., decrypt=True)`, implicit `APP_SECRET_KEY` fallback,
+  permissive environment expansion, `set_global_key()`, `get_global_key()`,
+  and `ensure_key_from_env()` now emit `DeprecationWarning`. These
+  compatibility paths are planned for removal or secure-default conversion in
+  2.0.0, no earlier than six months after 1.5.0 and after at least two minor
+  releases with migration guidance.
+
+### ⚠️ Migration
+
+* Expanded values are always strings: `port: ${PORT}` is `"8080"`, not `8080`.
+* Bare `${VAR}` outside a string (JSON/TOML) is no longer valid syntax.
+* Multi-line or structured environment values are no longer parsed as config.
+* Profile names outside the allowed pattern now fail.
+
+---
+
 ## [1.4.13] — 2026-08-05
 
 ### 🎯 Summary

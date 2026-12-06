@@ -17,6 +17,7 @@ All patterns integrate with ConfigSingleton and support:
 from typing import Any, Callable
 import functools
 import inspect
+import warnings
 
 from .config_singleton import ConfigSingleton
 from .config import Config
@@ -47,7 +48,7 @@ class ConfigValue:
         default: Default value if key missing (default: _MISSING sentinel)
         decrypt: For LazySecret values (default: False)
             - False: Return LazySecret object, decrypt on .get()
-            - True: Auto-decrypt immediately at binding time
+            - True: Auto-decrypt immediately at binding time (deprecated)
 
     Example:
         class MyService:
@@ -60,7 +61,8 @@ class ConfigValue:
 
     Security:
         - decrypt=False (default) keeps secrets encrypted in memory
-        - decrypt=True auto-decrypts (use only for frequently-accessed secrets)
+        - decrypt=True returns immutable plaintext and is deprecated; use
+          LazySecret.reveal() for new code
     """
 
     def __init__(self, key: str, *, default: Any = _MISSING, decrypt: bool = False):
@@ -93,13 +95,12 @@ class ConfigValue:
         # Get current config from singleton
         try:
             cfg = ConfigSingleton.get()
-        except ConfigLoadError as e:
+        except ConfigLoadError:
             raise ConfigLoadError(
                 f"ConfigSingleton not initialized when accessing "
                 f"{self._owner_name}.{self._attr_name}\n"
-                f"Original error: {e}\n"
                 f"Hint: Call ConfigSingleton.initialize(profile, config_dir) at startup"
-            )
+            ) from None
 
         # Resolve from config (use sentinel if no default)
         default_to_use = None if self.default is _MISSING else self.default
@@ -130,16 +131,21 @@ class ConfigValue:
         # Handle LazySecret
         if isinstance(value, LazySecret):
             if self.decrypt:
+                warnings.warn(
+                    "ConfigValue(..., decrypt=True) returns an immutable plaintext "
+                    "value; use LazySecret.reveal() instead",
+                    DeprecationWarning,
+                    stacklevel=2,
+                )
                 try:
-                    value = value.get()  # Auto-decrypt
-                except Exception as e:
+                    value = value._reveal_str()  # Auto-decrypt
+                except Exception:
                     raise ConfigLoadError(
                         f"Failed to decrypt LazySecret for key '{self.key}'\n"
                         f"Descriptor: ConfigValue('{self.key}', decrypt=True) "
                         f"on {self._owner_name}.{self._attr_name}\n"
-                        f"Reason: {e}\n"
                         f"Hint: Check APP_SECRET_KEY environment variable"
-                    )
+                    ) from None
             # else: return LazySecret object (decrypt on .get())
 
         # Type conversion (only if not LazySecret and type hint present)
@@ -171,13 +177,12 @@ class ConfigValue:
         # Get current config from singleton
         try:
             cfg = ConfigSingleton.get()
-        except ConfigLoadError as e:
+        except ConfigLoadError:
             raise ConfigLoadError(
                 f"ConfigSingleton not initialized when resolving "
                 f"ConfigValue('{self.key}')\n"
-                f"Original error: {e}\n"
                 f"Hint: Call ConfigSingleton.initialize(profile, config_dir) at startup"
-            )
+            ) from None
 
         # Resolve from config
         default_to_use = None if self.default is _MISSING else self.default
@@ -194,15 +199,20 @@ class ConfigValue:
         # Handle LazySecret
         if isinstance(value, LazySecret):
             if self.decrypt:
+                warnings.warn(
+                    "ConfigValue(..., decrypt=True) returns an immutable plaintext "
+                    "value; use LazySecret.reveal() instead",
+                    DeprecationWarning,
+                    stacklevel=2,
+                )
                 try:
-                    value = value.get()  # Auto-decrypt
-                except Exception as e:
+                    value = value._reveal_str()  # Auto-decrypt
+                except Exception:
                     raise ConfigLoadError(
                         f"Failed to decrypt LazySecret for key '{self.key}'\n"
                         f"ConfigValue('{self.key}', decrypt=True)\n"
-                        f"Reason: {e}\n"
                         f"Hint: Check APP_SECRET_KEY environment variable"
-                    )
+                    ) from None
 
         # Type conversion (only if not LazySecret and type hint present)
         if self._type_hint and value is not None and not isinstance(value, LazySecret):
@@ -261,16 +271,15 @@ class ConfigValue:
             else:
                 # Unknown type - return as-is (may be custom class)
                 return value
-        except (ValueError, TypeError) as e:
+        except (ValueError, TypeError):
             raise ConfigLoadError(
                 f"Cannot convert config value to type '{target_type.__name__}'\n"
                 f"Key: {self.key}\n"
-                f"Value: {value!r} (type: {type(value).__name__})\n"
+                f"Value type: {type(value).__name__}\n"
                 f"Expected: {target_type.__name__}\n"
                 f"Descriptor: ConfigValue('{self.key}') on {self._owner_name}.{self._attr_name}\n"
-                f"Reason: {e}\n"
                 f"Hint: Check your config file and ensure the value is a valid {target_type.__name__}"
-            )
+            ) from None
 
 
 # =============================================================================
@@ -323,13 +332,12 @@ def ConfigurationProperties(prefix: str):
             # Resolve config section
             try:
                 cfg = ConfigSingleton.get()
-            except ConfigLoadError as e:
+            except ConfigLoadError:
                 raise ConfigLoadError(
                     f"ConfigSingleton not initialized for @ConfigurationProperties "
                     f"on {cls.__name__}\n"
-                    f"Original error: {e}\n"
                     f"Hint: Call ConfigSingleton.initialize(profile, config_dir) at startup"
-                )
+                ) from None
 
             section = cfg.get(prefix)
 
@@ -375,26 +383,24 @@ def ConfigurationProperties(prefix: str):
                             # Assumes nested class also has @ConfigurationProperties
                             nested_instance = attr_type()
                             setattr(self, attr_name, nested_instance)
-                        except Exception as e:
+                        except Exception:
                             raise ConfigLoadError(
                                 f"Failed to instantiate nested config class "
                                 f"{attr_type.__name__}\n"
                                 f"Parent: {cls.__name__}.{attr_name}\n"
-                                f"Reason: {e}\n"
                                 f"Hint: Ensure nested class has @ConfigurationProperties decorator"
-                            )
+                            ) from None
                     else:
                         # Type conversion
                         try:
                             converted = _convert_type_for_properties(value, attr_type, cls.__name__, attr_name)
                             setattr(self, attr_name, converted)
-                        except Exception as e:
+                        except Exception:
                             raise ConfigLoadError(
                                 f"Type conversion failed for {cls.__name__}.{attr_name}\n"
-                                f"Value: {value!r} (type: {type(value).__name__})\n"
+                                f"Value type: {type(value).__name__}\n"
                                 f"Expected: {attr_type.__name__ if hasattr(attr_type, '__name__') else str(attr_type)}\n"
-                                f"Reason: {e}"
-                            )
+                            ) from None
 
         cls.__init__ = __init__
         return cls
@@ -440,14 +446,13 @@ def _convert_type_for_properties(value: Any, target_type: type, class_name: str,
         else:
             # Unknown type - return as-is
             return value
-    except (ValueError, TypeError) as e:
+    except (ValueError, TypeError):
         raise ConfigLoadError(
             f"Cannot convert config value to type '{target_type.__name__}'\n"
             f"Class: {class_name}.{attr_name}\n"
-            f"Value: {value!r} (type: {type(value).__name__})\n"
+            f"Value type: {type(value).__name__}\n"
             f"Expected: {target_type.__name__}\n"
-            f"Reason: {e}"
-        )
+        ) from None
 
 
 # =============================================================================
@@ -508,12 +513,12 @@ def config_inject(func: Callable) -> Callable:
                 try:
                     resolved = param.default.resolve()
                     bound_args[param_name] = resolved
-                except Exception as e:
+                except Exception:
                     raise ConfigLoadError(
                         f"Failed to resolve ConfigValue parameter '{param_name}' "
-                        f"in function {func.__name__}\n"
-                        f"Reason: {e}"
-                    )
+                        f"in function {func.__name__} "
+                        f"for config key '{param.default.key}'\n"
+                    ) from None
             elif param.default != inspect.Parameter.empty:
                 # Regular default value
                 bound_args[param_name] = param.default

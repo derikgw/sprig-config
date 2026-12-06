@@ -79,7 +79,24 @@ ${VAR}
 ${VAR:default}
 ```
 
-Expanded at load time. Missing variables fall back to defaults.
+Expanded at load time, **after** the file is parsed, and only inside string
+values (never in keys or `imports`). A substituted value is always a single
+string and cannot add keys or change document structure; it is not re-scanned.
+A variable that is unset and has no default keeps its literal `${VAR}` text.
+
+For compatibility, any environment variable can currently be expanded, so a
+configuration directory from an untrusted source can copy any process variable
+into a value. This permissive default emits `DeprecationWarning` and is
+planned to require an explicit allowlist in 2.0.0.
+Restrict this with an allowlist (exact names, or a trailing `*` for a prefix):
+
+```python
+load_config(profile="prod", config_dir=cfg_dir, env_allowlist=["MYAPP_*", "HOME"])
+```
+
+Names outside the allowlist stay literal. `APP_SECRET_KEY` is never expanded.
+Profile names must match `^[A-Za-z0-9][A-Za-z0-9_.-]*$` (max 64 characters, no
+`..`).
 
 ---
 
@@ -92,9 +109,14 @@ ENC(<ciphertext>)
 
 are mapped to `LazySecret` objects.
 
-- Decryption is lazy (on `.get()`)  
-- Uses global Fernet key via `APP_SECRET_KEY`  
-- Supports global key providers  
+- Decryption is lazy and uncached; prefer `with secret.reveal() as buf:` (zeroed on exit) over `.get()` (deprecated)  
+- Master key can come from a permission-checked key file, the OS keyring
+  (`sprig-config[keyring]`), or your own `KeyProvider`; fetched per decryption
+  and wiped
+- The implicit `APP_SECRET_KEY` fallback remains for compatibility but is
+  deprecated; configure a provider or `SecretDecryptor` instead
+- A `SecretDecryptor` can keep the Fernet master key outside the application
+  process (for example, in a KMS, HSM, or isolated helper process)
 - Secrets redacted during dumps unless explicitly allowed  
 
 ---
@@ -110,7 +132,7 @@ from sprigconfig import ConfigValue
 class MyService:
     db_url: str = ConfigValue("database.url")
     timeout: int = ConfigValue("service.timeout", default=30)
-    api_key: str = ConfigValue("api.key", decrypt=True)
+    api_key: str = ConfigValue("api.key", decrypt=True)  # deprecated
 
 service = MyService()
 print(service.db_url)  # Resolved from config
@@ -333,14 +355,18 @@ secrets:
 ```python
 val = cfg["secrets"]["db_pass"]
 assert isinstance(val, LazySecret)
-print(val.get())  # plaintext
+with val.reveal() as buf:
+    use_secret(buf.view())
 ```
 
 LazySecrets are:
 
 - Safe by default  
-- Not decrypted unless `.get()` is called  
+- Not decrypted unless `.reveal()` is called
 - Redacted in dumps  
+- `.get()`, `str(val)`, and `ConfigValue(..., decrypt=True)` return immutable
+  plaintext and are deprecated. They are planned for removal in 2.0.0, no
+  earlier than six months after 1.5.0 and after at least two minor releases.
 
 ---
 
