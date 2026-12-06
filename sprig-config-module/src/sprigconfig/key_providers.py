@@ -26,11 +26,12 @@ import os
 import stat
 import threading
 from abc import ABC, abstractmethod
+from importlib import import_module
 from pathlib import Path
 from typing import Optional, Union
 
 from .exceptions import ConfigLoadError
-from .secure_memory import wipe
+from .secure_memory import SecretBuffer, wipe
 
 
 class KeyProvider(ABC):
@@ -45,6 +46,23 @@ class KeyProvider(ABC):
 
     def close(self) -> None:
         """Release/wipe any key material the provider itself retains."""
+
+
+class SecretDecryptor(ABC):
+    """
+    Decrypts ciphertext without exposing its master key to ``LazySecret``.
+
+    Implementations may delegate to a KMS, HSM, or isolated helper process.
+    They must return a fresh ``SecretBuffer`` owned by the caller and must not
+    include secret material in raised exceptions.
+    """
+
+    @abstractmethod
+    def decrypt(self, ciphertext: str) -> SecretBuffer:
+        """Return the decrypted value in a fresh, wipeable buffer."""
+
+    def close(self) -> None:
+        """Release provider resources."""
 
 
 def _strip(buf: bytearray) -> bytearray:
@@ -144,7 +162,7 @@ class KeyringKeyProvider(KeyProvider):
 
     def get_key(self) -> Optional[bytearray]:
         try:
-            import keyring
+            keyring = import_module("keyring")
         except ImportError:
             raise ConfigLoadError(
                 "KeyringKeyProvider requires the 'keyring' package "
@@ -170,3 +188,28 @@ class CallableKeyProvider(KeyProvider):
         if isinstance(value, str):
             value = value.encode()
         return bytearray(value)
+
+
+class CallableSecretDecryptor(SecretDecryptor):
+    """
+    Adapter for a callable that accepts ciphertext and returns secret bytes.
+
+    This is an integration hook, not a security boundary. Applications needing
+    to keep the master key out of the process should implement this interface
+    with an external KMS, HSM, or helper process.
+    """
+
+    def __init__(self, func):
+        self._func = func
+
+    def decrypt(self, ciphertext: str) -> SecretBuffer:
+        value = self._func(ciphertext)
+        if isinstance(value, SecretBuffer):
+            return value
+        if isinstance(value, str):
+            value = value.encode()
+        if not isinstance(value, (bytes, bytearray, memoryview)):
+            raise ConfigLoadError(
+                "Secret decryptor returned an invalid value"
+            )
+        return SecretBuffer(value)

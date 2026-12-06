@@ -96,7 +96,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--only", choices=["bandit", "semgrep", "tests", "audit", "lock-audit"])
     parser.add_argument("--deep", action="store_true", help="500 generated examples per property")
-    parser.add_argument("--strict-known", action="store_true", help="Fail on unresolved issue #41 cases")
+    parser.add_argument(
+        "--strict-known",
+        action="store_true",
+        help="Treat future known-case xfails as failures",
+    )
     args = parser.parse_args()
     REPORTS.mkdir(exist_ok=True)
     env = dict(os.environ)
@@ -115,7 +119,7 @@ def main():
     }
     results = {name: check() for name, check in checks.items() if args.only in (None, name)}
     print("\nSecurity check exit codes:", results)
-    print("Known #41 cases are explicit strict xfails unless --strict-known is used.")
+    print("No issue #41 expected failures currently remain.")
     return int(any(results.values()))
 
 

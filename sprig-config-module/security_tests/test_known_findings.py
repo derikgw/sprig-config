@@ -1,9 +1,4 @@
-"""Executable issue #41 cases and regression checks for resolved findings.
-
-Open findings remain strict xfails; resolved findings run as normal regression
-tests. SECURITY_ENFORCE_KNOWN=1 makes every remaining case a normal test.
-"""
-import os
+"""Executable issue #41 cases and regression checks for resolved findings."""
 import traceback
 
 import pytest
@@ -22,12 +17,6 @@ from sprigconfig import (
 from sprigconfig.lazy_secret import LazySecret
 
 
-known = pytest.mark.xfail(
-    condition=os.environ.get("SECURITY_ENFORCE_KNOWN") != "1",
-    strict=True,
-    raises=AssertionError,
-    reason="Known hardening gap tracked in https://github.com/derikgw/sprig-config/issues/41",
-)
 MARKER = "SYNTHETIC_SECURITY_MARKER"
 
 

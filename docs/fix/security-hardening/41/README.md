@@ -121,11 +121,11 @@ dependency is conditional and absent from the audited CPython environment.
 
 ## 7. Secret memory and key-provider hardening plan
 
-**Status:** the `1.5.0rc1` implementation is a best-effort baseline, not a
-final security boundary. A follow-up review found that
-`ConfigLoader._inject_secrets()` still passes `APP_SECRET_KEY` directly into
-each `LazySecret`. This can retain a copy of the master key per secret and can
-override a configured provider. Correct this before promoting the release.
+**Status:** the `1.5.0rc3` implementation is a best-effort baseline, not a
+final security boundary. The follow-up correction removes direct
+`APP_SECRET_KEY` injection from `ConfigLoader._inject_secrets()`, prevents
+per-secret key retention, and adds a separate `SecretDecryptor` boundary.
+Remaining unchecked items below are required before promoting the release.
 
 ### Phase 0 — Establish the security contract
 
@@ -143,26 +143,28 @@ override a configured provider. Correct this before promoting the release.
 
 ### Phase 1 — Correct key ownership and provider resolution
 
-- [ ] Change `_inject_secrets()` to construct `LazySecret(value)` without
+- [x] Change `_inject_secrets()` to construct `LazySecret(value)` without
   reading `APP_SECRET_KEY` or retaining an explicit key.
-- [ ] Verify configured providers are used even when `APP_SECRET_KEY` is set.
-- [ ] Add an integration test proving loaded secrets do not retain a per-secret
+- [x] Verify configured providers are used even when `APP_SECRET_KEY` is set.
+- [x] Add an integration test proving loaded secrets do not retain a per-secret
   `_key` buffer.
-- [ ] Preserve explicit constructor keys only for compatibility, document that
+- [x] Preserve explicit constructor keys only for compatibility, document that
   they remain resident until `zeroize()`, and test that `zeroize()` clears them.
-- [ ] Define provider precedence and make it deterministic:
+- [x] Define provider precedence and make it deterministic:
   explicit key, intentionally configured provider, then compatibility
   environment fallback.
-- [ ] Decide whether environment fallback remains enabled by default or becomes
-  opt-in in the next major release.
-- [ ] Ensure provider failures are converted to safe `ConfigLoadError` messages
+- [x] Deprecate the implicit environment fallback and document a migration to
+  explicit provider/decryptor configuration.
+- [x] Deprecate permissive environment expansion and validate allowlist entries;
+  plan an explicit-allowlist default for the next major release.
+- [x] Ensure provider failures are converted to safe `ConfigLoadError` messages
   without exception causes, key material, ciphertext, or backend details.
 - [ ] Make provider lifecycle and concurrent access rules explicit; test
   registration, replacement, clearing, and simultaneous decryptions.
 
 ### Phase 2 — Strengthen the provider contract
 
-- [ ] Require every `KeyProvider` to return a fresh, caller-owned mutable
+- [x] Require every `KeyProvider` to return a fresh, caller-owned mutable
   buffer, or `None`; reject shared, immutable, malformed, and unexpected
   values safely.
 - [ ] Validate Fernet key format without including the key in an error.
@@ -176,21 +178,21 @@ override a configured provider. Correct this before promoting the release.
   backends, empty entries, and sanitized failures.
 - [ ] Document that an OS keyring protects storage and user boundaries, not
   code running inside the same Python process.
-- [ ] Add a documented adapter contract for KMS/Vault/HSM providers without
+- [x] Add a documented adapter contract for KMS/Vault/HSM providers without
   requiring the core package to know backend-specific credentials.
 
 ### Phase 3 — Make secret consumption safer
 
-- [ ] Keep `LazySecret.reveal()` as the preferred API and ensure its
+- [x] Keep `LazySecret.reveal()` as the preferred API and ensure its
   `SecretBuffer` is wiped on normal exit and every exception path.
-- [ ] Test that plaintext is never cached on `LazySecret` and that each reveal
+- [x] Test that plaintext is never cached on `LazySecret` and that each reveal
   refetches or reuses only the explicitly documented key source.
-- [ ] Prevent `SecretBuffer` contents from appearing in `repr`, `str`, format
+- [x] Prevent `SecretBuffer` contents from appearing in `repr`, `str`, format
   operations, logs, pickles, copies, tracebacks, and equality diagnostics.
 - [ ] Audit `decode()`, `to_bytes()`, `get()`, `str(secret)`, config dumping,
   CLI reveal, dependency injection, and constructor binding for immutable
   plaintext copies.
-- [ ] Keep legacy string-returning APIs deprecated and document that warnings
+- [x] Keep legacy string-returning APIs deprecated and document that warnings
   do not make returned strings wipeable.
 - [ ] Decide whether string-typed dependency injection remains supported, is
   explicitly opt-in, or requires a major-version redesign.
@@ -213,7 +215,7 @@ override a configured provider. Correct this before promoting the release.
 
 ### Phase 5 — Design the stronger security boundary
 
-- [ ] Define a `SecretDecryptor`/external-decryptor abstraction separate from
+- [x] Define a `SecretDecryptor`/external-decryptor abstraction separate from
   `KeyProvider`, so applications can request plaintext without receiving the
   Fernet master key.
 - [ ] Evaluate KMS, HSM, OS credential APIs, or a short-lived helper process
@@ -243,6 +245,32 @@ override a configured provider. Correct this before promoting the release.
   above are complete.
 - [ ] Promote to a final release only after a fresh security review confirms
   the documented guarantees match the implementation.
+
+## 8. Configuration graph resource exhaustion
+
+**Status:** confirmed in the package and fixed in the working tree. A few
+hundred-byte YAML alias chain caused exponential post-parse traversal:
+approximately 4.7 seconds at level 20, and the process was killed while
+testing level 25. The issue was not detected by the external app's initial
+312 deterministic probes.
+
+The root cause was repeated recursive traversal of shared YAML alias objects
+in environment expansion, import walking, secret injection, and `Config`
+wrapping/serialization. Recursive YAML structures could also recurse without
+termination.
+
+- [x] Reproduce alias amplification with a synthetic YAML chain.
+- [x] Preserve shared aliases while traversing each object once.
+- [x] Reject cyclic configuration structures with `ConfigLoadError`.
+- [x] Bound configuration graph depth and node count.
+- [x] Make import walking and secret injection alias-aware.
+- [x] Make deep merge and `Config` serialization graph-aware.
+- [x] Add security regressions for alias chains, cycles, and excessive nesting.
+- [ ] Run the external consumer app's resource-exhaustion probes against the
+  rebuilt wheel on Python 3.14.
+- [ ] Set and document an application-appropriate memory/CPU budget for
+  configuration loading; graph limits do not replace process-level resource
+  isolation.
 
 ## Verification and completion
 

@@ -79,7 +79,9 @@ CLI, binding, and instantiation exceptions.
 The former issue #41 expected failures (structural substitution, profile
 traversal, root symlinks) are fixed and now run as normal regression tests;
 `test_env_expansion.py` adds format, allowlist, secret-key, and profile
-validation cases. No strict expected failures remain; `--strict-known` stays
+validation cases. `test_secret_memory.py` also checks loader/provider key
+ownership, provider precedence, sanitized provider failures, and the external
+decryptor boundary. No strict expected failures remain; `--strict-known` stays
 available for future ones.
 See the [issue checklist](fix/security-hardening/41/README.md).
 

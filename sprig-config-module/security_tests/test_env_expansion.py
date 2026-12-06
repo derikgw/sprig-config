@@ -104,6 +104,12 @@ def test_unset_with_default_and_empty_default(tmp_path, monkeypatch):
     assert cfg["b"] == ""
 
 
+def test_invalid_environment_placeholder_is_left_literal(tmp_path, monkeypatch):
+    monkeypatch.setenv("1INVALID", "unexpected")
+    cfg = _load(tmp_path, "application.yaml", "a: ${1INVALID}\n")
+    assert cfg["a"] == "${1INVALID}"
+
+
 def test_imports_are_not_environment_expanded(tmp_path, monkeypatch):
     monkeypatch.setenv(VAR, "../outside")
     (tmp_path / "application.yaml").write_text(f"imports:\n  - ${{{VAR}}}\n")
@@ -144,6 +150,13 @@ def test_empty_allowlist_expands_nothing(tmp_path, monkeypatch):
     monkeypatch.setenv(VAR, MARKER)
     cfg = _load(tmp_path, "application.yaml", f"a: ${{{VAR}}}\n", env_allowlist=[])
     assert cfg["a"] == f"${{{VAR}}}"
+
+
+@pytest.mark.parametrize("allowlist", [["*"], ["A*B"], [""], [1]])
+def test_invalid_allowlists_are_rejected(tmp_path, allowlist):
+    (tmp_path / "application.yaml").write_text("a: 1\n")
+    with pytest.raises(ConfigLoadError):
+        ConfigLoader(tmp_path, "test", env_allowlist=allowlist)
 
 
 @pytest.mark.parametrize("allowlist", [None, ["APP_SECRET_KEY"], ["APP_*"]])

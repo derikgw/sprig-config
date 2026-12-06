@@ -109,8 +109,8 @@ class SecretBuffer:
             return False
         if isinstance(other, SecretBuffer):
             other = other._buf
-        if isinstance(other, (bytes, bytearray)):
-            return hmac.compare_digest(bytes(self._buf), bytes(other))
+        if isinstance(other, (bytes, bytearray, memoryview)):
+            return hmac.compare_digest(self._buf, other)
         return NotImplemented
 
     __hash__ = None  # type: ignore[assignment]

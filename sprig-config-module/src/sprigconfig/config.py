@@ -16,6 +16,7 @@ import yaml
 
 from .lazy_secret import LazySecret
 from .exceptions import ConfigLoadError
+from .graph_limits import MAX_CONFIG_GRAPH_DEPTH, MAX_CONFIG_GRAPH_NODES
 
 
 class Config(Mapping):
@@ -43,14 +44,76 @@ class Config(Mapping):
     # ------------------------------------------------------------------
     # INTERNAL WRAPPING
     # ------------------------------------------------------------------
-    def _wrap(self, obj):
-        """Recursively wrap dictionaries as Config."""
+    def _wrap(
+        self,
+        obj,
+        *,
+        _memo=None,
+        _active=None,
+        _nodes=None,
+        _depth=0,
+    ):
+        """Recursively wrap dictionaries while preserving safe alias graphs."""
+        if _depth > MAX_CONFIG_GRAPH_DEPTH:
+            raise ConfigLoadError("Configuration nesting exceeds the supported limit")
+        if _memo is None:
+            _memo = {}
+        if _active is None:
+            _active = set()
+        if _nodes is None:
+            _nodes = [0]
         if isinstance(obj, Config):
             return obj
         if isinstance(obj, dict):
-            return {k: self._wrap(v) for k, v in obj.items()}
+            object_id = id(obj)
+            if object_id in _active:
+                raise ConfigLoadError("Cyclic configuration structure detected")
+            if object_id in _memo:
+                return _memo[object_id]
+            _nodes[0] += 1
+            if _nodes[0] > MAX_CONFIG_GRAPH_NODES:
+                raise ConfigLoadError("Configuration graph exceeds the supported limit")
+            result = {}
+            _memo[object_id] = result
+            _active.add(object_id)
+            try:
+                for key, value in obj.items():
+                    result[key] = self._wrap(
+                        value,
+                        _memo=_memo,
+                        _active=_active,
+                        _nodes=_nodes,
+                        _depth=_depth + 1,
+                    )
+            finally:
+                _active.remove(object_id)
+            return result
         if isinstance(obj, list):
-            return [self._wrap(v) for v in obj]
+            object_id = id(obj)
+            if object_id in _active:
+                raise ConfigLoadError("Cyclic configuration structure detected")
+            if object_id in _memo:
+                return _memo[object_id]
+            _nodes[0] += 1
+            if _nodes[0] > MAX_CONFIG_GRAPH_NODES:
+                raise ConfigLoadError("Configuration graph exceeds the supported limit")
+            result = []
+            _memo[object_id] = result
+            _active.add(object_id)
+            try:
+                for value in obj:
+                    result.append(
+                        self._wrap(
+                            value,
+                            _memo=_memo,
+                            _active=_active,
+                            _nodes=_nodes,
+                            _depth=_depth + 1,
+                        )
+                    )
+            finally:
+                _active.remove(object_id)
+            return result
         return obj
 
     # ------------------------------------------------------------------
@@ -145,9 +208,32 @@ class Config(Mapping):
         reveal_secrets=True:
             LazySecret → actual decrypted value or raise ConfigLoadError
         """
-        return self._to_plain(self._data, reveal_secrets=reveal_secrets)
+        return self._to_plain(
+            self._data,
+            reveal_secrets=reveal_secrets,
+            _memo={},
+            _active=set(),
+            _nodes=[0],
+        )
 
-    def _to_plain(self, obj, *, reveal_secrets=False):
+    def _to_plain(
+        self,
+        obj,
+        *,
+        reveal_secrets=False,
+        _memo=None,
+        _active=None,
+        _nodes=None,
+        _depth=0,
+    ):
+        if _depth > MAX_CONFIG_GRAPH_DEPTH:
+            raise ConfigLoadError("Configuration nesting exceeds the supported limit")
+        if _memo is None:
+            _memo = {}
+        if _active is None:
+            _active = set()
+        if _nodes is None:
+            _nodes = [0]
         if isinstance(obj, LazySecret):
             if reveal_secrets:
                 try:
@@ -159,13 +245,61 @@ class Config(Mapping):
             return "<LazySecret>"
 
         if isinstance(obj, Config):
-            return obj.to_dict(reveal_secrets=reveal_secrets)
+            obj = obj._data
 
         if isinstance(obj, dict):
-            return {k: self._to_plain(v, reveal_secrets=reveal_secrets) for k, v in obj.items()}
+            object_id = id(obj)
+            if object_id in _active:
+                raise ConfigLoadError("Cyclic configuration structure detected")
+            if object_id in _memo:
+                return _memo[object_id]
+            _nodes[0] += 1
+            if _nodes[0] > MAX_CONFIG_GRAPH_NODES:
+                raise ConfigLoadError("Configuration graph exceeds the supported limit")
+            result = {}
+            _memo[object_id] = result
+            _active.add(object_id)
+            try:
+                for key, value in obj.items():
+                    result[key] = self._to_plain(
+                        value,
+                        reveal_secrets=reveal_secrets,
+                        _memo=_memo,
+                        _active=_active,
+                        _nodes=_nodes,
+                        _depth=_depth + 1,
+                    )
+            finally:
+                _active.remove(object_id)
+            return result
 
         if isinstance(obj, list):
-            return [self._to_plain(v, reveal_secrets=reveal_secrets) for v in obj]
+            object_id = id(obj)
+            if object_id in _active:
+                raise ConfigLoadError("Cyclic configuration structure detected")
+            if object_id in _memo:
+                return _memo[object_id]
+            _nodes[0] += 1
+            if _nodes[0] > MAX_CONFIG_GRAPH_NODES:
+                raise ConfigLoadError("Configuration graph exceeds the supported limit")
+            result = []
+            _memo[object_id] = result
+            _active.add(object_id)
+            try:
+                for value in obj:
+                    result.append(
+                        self._to_plain(
+                            value,
+                            reveal_secrets=reveal_secrets,
+                            _memo=_memo,
+                            _active=_active,
+                            _nodes=_nodes,
+                            _depth=_depth + 1,
+                        )
+                    )
+            finally:
+                _active.remove(object_id)
+            return result
 
         return obj
 

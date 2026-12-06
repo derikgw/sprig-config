@@ -16,6 +16,8 @@ This file intentionally exposes ONLY the supported, stable API surface:
     - ConfigurationProperties    (class decorator for section binding)
     - config_inject              (function parameter injection decorator)
     - instantiate                (dynamic class instantiation from config via _target_)
+    - SecretBuffer               (wipeable secret consumption buffer)
+    - KeyProvider / SecretDecryptor
 
 Backward compatibility:
     Existing projects importing:
@@ -31,6 +33,22 @@ from .config_loader import ConfigLoader
 from .config_singleton import ConfigSingleton
 from .deepmerge import deep_merge
 from .exceptions import ConfigLoadError, ConfigValidationError
+from .key_providers import (
+    EnvKeyProvider,
+    FileKeyProvider,
+    KeyProvider,
+    KeyringKeyProvider,
+    CallableSecretDecryptor,
+    SecretDecryptor,
+)
+from .lazy_secret import (
+    LazySecret,
+    clear_key_provider,
+    clear_secret_decryptor,
+    set_key_provider,
+    set_secret_decryptor,
+)
+from .secure_memory import SecretBuffer
 
 # Dependency Injection
 from .injection import (
@@ -87,6 +105,18 @@ __all__ = [
     "ConfigLoadError",
     "ConfigValidationError",
     "load_config",
+    "LazySecret",
+    "SecretBuffer",
+    "KeyProvider",
+    "SecretDecryptor",
+    "EnvKeyProvider",
+    "FileKeyProvider",
+    "KeyringKeyProvider",
+    "CallableSecretDecryptor",
+    "set_key_provider",
+    "clear_key_provider",
+    "set_secret_decryptor",
+    "clear_secret_decryptor",
     # Dependency Injection
     "ConfigValue",
     "ConfigurationProperties",

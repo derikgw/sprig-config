@@ -215,7 +215,7 @@ Resolves an import path by appending the active format's extension if not alread
 Substitutes `${VAR}` or `${VAR:default}` expressions **after parsing**, inside string values only (recursively through mappings and lists). Keys and `imports` entries are never expanded, and substituted text is not re-scanned, so a replacement can never change document structure. Works identically across YAML, JSON, and TOML.
 
 * Unset variable without default: the literal `${VAR}` text is kept.
-* `env_allowlist` (constructor / `load_config` / `ConfigSingleton.initialize`): when given, only exact names or `PREFIX*` entries are expanded; everything else stays literal. `None` (default) allows all names. An empty list expands nothing.
+* `env_allowlist` (constructor / `load_config` / `ConfigSingleton.initialize`): when given, only exact names or `PREFIX*` entries are expanded; everything else stays literal. `None` (default) allows all names but emits `DeprecationWarning`; a future major release will require an explicit allowlist. An empty list expands nothing.
 * `APP_SECRET_KEY` is never expanded.
 * Expanded values are not written to `_meta`, import traces, or error messages.
 
@@ -235,7 +235,9 @@ Walks the entire configuration tree and processes `imports` wherever they appear
 
 ### `_inject_secrets(data)`
 
-Replaces encrypted values with `LazySecret` wrappers.
+Replaces encrypted values with `LazySecret` wrappers without reading or
+retaining `APP_SECRET_KEY`. The wrapper resolves the configured
+`SecretDecryptor` or `KeyProvider` only when the secret is revealed.
 
 ---
 

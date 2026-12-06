@@ -17,6 +17,7 @@ Responsibilities:
 
 import os
 import re
+import warnings
 from pathlib import Path
 from typing import Dict, Any, Iterable, List, Optional
 
@@ -26,12 +27,15 @@ from .exceptions import ConfigLoadError
 from .deepmerge import deep_merge
 from .parsers import YamlParser, JsonParser, TomlParser
 from .validation import validate_schema
+from .graph_limits import MAX_CONFIG_GRAPH_DEPTH, MAX_CONFIG_GRAPH_NODES
 
 # ======================================================================
 # CONSTANTS
 # ======================================================================
 
-ENV_PATTERN = re.compile(r"\$\{([^}:]+)(?::([^}]*))?\}")
+ENV_PATTERN = re.compile(
+    r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::([^}]*))?\}"
+)
 
 # Never expandable through ${...}, regardless of any allowlist.
 NEVER_EXPAND_ENV = frozenset({"APP_SECRET_KEY"})
@@ -132,6 +136,19 @@ class ConfigLoader:
         self._env_allowlist = (
             None if env_allowlist is None else tuple(env_allowlist)
         )
+        if self._env_allowlist is not None:
+            if any(
+                not isinstance(entry, str)
+                or not entry
+                or entry == "*"
+                or entry.count("*") > 1
+                or ("*" in entry and not entry.endswith("*"))
+                for entry in self._env_allowlist
+            ):
+                raise ConfigLoadError(
+                    "env_allowlist entries must be non-empty names or trailing-prefix patterns"
+                )
+        self._permissive_env_warned = False
 
         raw_format = (
             config_format
@@ -317,6 +334,14 @@ class ConfigLoader:
         if name in NEVER_EXPAND_ENV:
             return False
         if self._env_allowlist is None:
+            if not self._permissive_env_warned:
+                warnings.warn(
+                    "Permissive environment expansion is deprecated; "
+                    "configure env_allowlist",
+                    DeprecationWarning,
+                    stacklevel=3,
+                )
+                self._permissive_env_warned = True
             return True
         return any(
             name.startswith(entry[:-1]) if entry.endswith("*") else name == entry
@@ -333,18 +358,80 @@ class ConfigLoader:
 
         return ENV_PATTERN.sub(replacer, text)
 
-    def _expand_env_value(self, value: Any) -> Any:
-        """Expand inside string values only, after parsing; keys are never expanded."""
+    def _expand_env_value(
+        self,
+        value: Any,
+        *,
+        _memo: Optional[dict[int, Any]] = None,
+        _active: Optional[set[int]] = None,
+        _nodes: Optional[list[int]] = None,
+        _depth: int = 0,
+        _expand_strings: bool = True,
+    ) -> Any:
+        """Expand string values without repeatedly traversing YAML aliases."""
+        if _depth > MAX_CONFIG_GRAPH_DEPTH:
+            raise ConfigLoadError("Configuration nesting exceeds the supported limit")
+        if _memo is None:
+            _memo = {}
+        if _active is None:
+            _active = set()
+        if _nodes is None:
+            _nodes = [0]
+
         if isinstance(value, str):
-            return self._expand_env(value)
+            return self._expand_env(value) if _expand_strings else value
         if isinstance(value, dict):
-            # Imports are literal paths and are never environment-expanded.
-            return {
-                k: (v if k == "imports" else self._expand_env_value(v))
-                for k, v in value.items()
-            }
+            object_id = id(value)
+            if object_id in _active:
+                raise ConfigLoadError("Cyclic configuration structure detected")
+            if object_id in _memo:
+                return _memo[object_id]
+            _nodes[0] += 1
+            if _nodes[0] > MAX_CONFIG_GRAPH_NODES:
+                raise ConfigLoadError("Configuration graph exceeds the supported limit")
+            result: dict[Any, Any] = {}
+            _memo[object_id] = result
+            _active.add(object_id)
+            try:
+                for key, child in value.items():
+                    result[key] = self._expand_env_value(
+                        child,
+                        _memo=_memo,
+                        _active=_active,
+                        _nodes=_nodes,
+                        _depth=_depth + 1,
+                        _expand_strings=_expand_strings and key != "imports",
+                    )
+            finally:
+                _active.remove(object_id)
+            return result
         if isinstance(value, list):
-            return [self._expand_env_value(v) for v in value]
+            object_id = id(value)
+            if object_id in _active:
+                raise ConfigLoadError("Cyclic configuration structure detected")
+            if object_id in _memo:
+                return _memo[object_id]
+            _nodes[0] += 1
+            if _nodes[0] > MAX_CONFIG_GRAPH_NODES:
+                raise ConfigLoadError("Configuration graph exceeds the supported limit")
+            result: list[Any] = []
+            _memo[object_id] = result
+            _active.add(object_id)
+            try:
+                result.extend(
+                    self._expand_env_value(
+                        child,
+                        _memo=_memo,
+                        _active=_active,
+                        _nodes=_nodes,
+                        _depth=_depth + 1,
+                        _expand_strings=_expand_strings,
+                    )
+                    for child in value
+                )
+            finally:
+                _active.remove(object_id)
+            return result
         return value
 
     # ==================================================================
@@ -378,9 +465,16 @@ class ConfigLoader:
         depth: int,
         suppress: bool,
         import_chain: Optional[List[str]] = None,
+        _visited_nodes: Optional[set[int]] = None,
     ):
         if not isinstance(node, dict):
             return
+        if _visited_nodes is None:
+            _visited_nodes = set()
+        node_id = id(node)
+        if node_id in _visited_nodes:
+            return
+        _visited_nodes.add(node_id)
 
         # Initialize import chain if not provided
         if import_chain is None:
@@ -427,6 +521,7 @@ class ConfigLoader:
                     depth=depth + 1,
                     suppress=suppress,
                     import_chain=extended_chain,
+                    _visited_nodes=_visited_nodes,
                 )
 
                 deep_merge(node, imported_data, suppress=suppress)
@@ -441,6 +536,7 @@ class ConfigLoader:
                     depth=depth,
                     suppress=suppress,
                     import_chain=import_chain,
+                    _visited_nodes=_visited_nodes,
                 )
             elif isinstance(value, list):
                 for item in value:
@@ -451,28 +547,33 @@ class ConfigLoader:
                             depth=depth,
                             suppress=suppress,
                             import_chain=import_chain,
+                            _visited_nodes=_visited_nodes,
                         )
 
     # ==================================================================
     # SECRETS
     # ==================================================================
 
-    # NOTE:
-    # APP_SECRET_KEY is intentionally read directly from os.getenv()
-    # and never stored on ConfigLoader or Config objects.
-    # This minimizes secret lifetime and prevents accidental leakage.
-    def _inject_secrets(self, data: Dict[str, Any]):
+    def _inject_secrets(
+        self, data: Dict[str, Any], _visited_nodes: Optional[set[int]] = None
+    ):
+        if _visited_nodes is None:
+            _visited_nodes = set()
+        data_id = id(data)
+        if data_id in _visited_nodes:
+            return
+        _visited_nodes.add(data_id)
         for key, value in list(data.items()):
             if isinstance(value, str) and value.startswith("ENC(") and value.endswith(")"):
-                data[key] = LazySecret(value, key=os.getenv("APP_SECRET_KEY"))
+                data[key] = LazySecret(value)
             elif isinstance(value, dict):
-                self._inject_secrets(value)
+                self._inject_secrets(value, _visited_nodes)
             elif isinstance(value, list):
                 for i, item in enumerate(value):
                     if isinstance(item, str) and item.startswith("ENC(") and item.endswith(")"):
-                        value[i] = LazySecret(item, key=os.getenv("APP_SECRET_KEY"))
+                        value[i] = LazySecret(item)
                     elif isinstance(item, dict):
-                        self._inject_secrets(item)
+                        self._inject_secrets(item, _visited_nodes)
 
     # ==================================================================
     # METADATA

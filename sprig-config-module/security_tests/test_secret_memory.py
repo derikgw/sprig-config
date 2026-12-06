@@ -16,8 +16,10 @@ import pytest
 from cryptography.fernet import Fernet
 
 from sprigconfig import ConfigLoadError
+from sprigconfig import ConfigLoader
 from sprigconfig import lazy_secret as ls
 from sprigconfig.key_providers import (
+    CallableSecretDecryptor,
     EnvKeyProvider,
     FileKeyProvider,
     KeyProvider,
@@ -34,6 +36,8 @@ def clean_state(monkeypatch):
     monkeypatch.delenv("APP_SECRET_KEY", raising=False)
     monkeypatch.setattr(ls, "_GLOBAL_KEY", None)
     monkeypatch.setattr(ls, "_KEY_PROVIDER", None)
+    monkeypatch.setattr(ls, "_DECRYPTOR", None)
+    monkeypatch.setattr(ls, "_env_fallback_warned", False)
 
 
 @pytest.fixture
@@ -56,6 +60,14 @@ class RecordingProvider(KeyProvider):
         buf = bytearray(self.key)
         self.issued.append(buf)
         return buf
+
+
+class InvalidProvider(KeyProvider):
+    def __init__(self, value):
+        self.value = value
+
+    def get_key(self):
+        return self.value
 
 
 def test_reveal_buffer_is_wiped_after_block(secret, key):
@@ -97,6 +109,26 @@ def test_master_key_buffer_is_wiped_on_wrong_key(secret):
         with secret.reveal():
             pass
     assert set(provider.issued[0]) == {0}
+
+
+@pytest.mark.parametrize("value", [b"immutable", bytearray(), "text"])
+def test_invalid_provider_values_are_rejected(secret, value):
+    ls.set_key_provider(InvalidProvider(value))
+    with pytest.raises(ConfigLoadError):
+        with secret.reveal():
+            pass
+
+
+def test_provider_failures_are_sanitized(secret):
+    class FailingProvider(KeyProvider):
+        def get_key(self):
+            raise ConfigLoadError("provider-secret-value")
+
+    ls.set_key_provider(FailingProvider())
+    with pytest.raises(ConfigLoadError) as error:
+        with secret.reveal():
+            pass
+    assert "provider-secret-value" not in str(error.value)
 
 
 def test_plaintext_is_not_cached_and_key_is_refetched(secret, key):
@@ -158,9 +190,88 @@ def test_legacy_callable_provider_still_works(secret, key):
         assert secret._reveal_str() == PLAINTEXT
 
 
+def test_external_decryptor_is_used_without_exposing_a_key(secret):
+    seen = []
+
+    def decrypt(ciphertext):
+        seen.append(ciphertext)
+        return PLAINTEXT.encode()
+
+    ls.set_secret_decryptor(decrypt)
+    with secret.reveal() as buffer:
+        assert bytes(buffer.view()) == PLAINTEXT.encode()
+    assert seen
+    assert secret._key is None
+
+
+def test_external_decryptor_precedes_key_provider(secret, key):
+    provider = RecordingProvider(Fernet.generate_key())
+    ls.set_key_provider(provider)
+    ls.set_secret_decryptor(lambda ciphertext: PLAINTEXT.encode())
+    assert secret._reveal_str() == PLAINTEXT
+    assert not provider.issued
+
+
+def test_external_decryptor_failures_are_sanitized(secret):
+    ls.set_secret_decryptor(
+        lambda ciphertext: (_ for _ in ()).throw(
+            ConfigLoadError("decrypted-value-must-not-leak")
+        )
+    )
+    with pytest.raises(ConfigLoadError) as error:
+        with secret.reveal():
+            pass
+    assert "decrypted-value-must-not-leak" not in str(error.value)
+
+
+def test_callable_secret_decryptor_returns_wipeable_buffer():
+    decryptor = CallableSecretDecryptor(lambda ciphertext: PLAINTEXT)
+    buffer = decryptor.decrypt("synthetic-ciphertext")
+    assert isinstance(buffer, SecretBuffer)
+    assert bytes(buffer.view()) == PLAINTEXT.encode()
+    buffer.wipe()
+
+
 def test_env_default_source_works_without_registration(secret, key, monkeypatch):
     monkeypatch.setenv("APP_SECRET_KEY", key.decode())
     assert secret._reveal_str() == PLAINTEXT
+
+
+def test_config_loader_does_not_retain_environment_key(
+    tmp_path, key, monkeypatch
+):
+    token = Fernet(key).encrypt(PLAINTEXT.encode()).decode()
+    (tmp_path / "application.yaml").write_text(
+        f"secret: ENC({token})\n"
+    )
+    monkeypatch.setenv("APP_SECRET_KEY", key.decode())
+
+    loaded = ConfigLoader(tmp_path, "test").load()
+    secret = loaded["secret"]
+
+    assert isinstance(secret, LazySecret)
+    assert secret._key is None
+    with secret.reveal() as buffer:
+        assert bytes(buffer.view()) == PLAINTEXT.encode()
+
+
+def test_configured_provider_is_not_overridden_by_environment(
+    tmp_path, key, monkeypatch
+):
+    provider_key = key
+    environment_key = Fernet.generate_key()
+    token = Fernet(provider_key).encrypt(PLAINTEXT.encode()).decode()
+    (tmp_path / "application.yaml").write_text(
+        f"secret: ENC({token})\n"
+    )
+    monkeypatch.setenv("APP_SECRET_KEY", environment_key.decode())
+    provider = RecordingProvider(provider_key)
+    ls.set_key_provider(provider)
+
+    loaded = ConfigLoader(tmp_path, "test").load()
+    with loaded["secret"].reveal() as buffer:
+        assert bytes(buffer.view()) == PLAINTEXT.encode()
+    assert provider.issued
 
 
 def test_missing_key_raises(secret):

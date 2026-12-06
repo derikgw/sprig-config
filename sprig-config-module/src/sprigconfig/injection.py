@@ -17,6 +17,7 @@ All patterns integrate with ConfigSingleton and support:
 from typing import Any, Callable
 import functools
 import inspect
+import warnings
 
 from .config_singleton import ConfigSingleton
 from .config import Config
@@ -47,7 +48,7 @@ class ConfigValue:
         default: Default value if key missing (default: _MISSING sentinel)
         decrypt: For LazySecret values (default: False)
             - False: Return LazySecret object, decrypt on .get()
-            - True: Auto-decrypt immediately at binding time
+            - True: Auto-decrypt immediately at binding time (deprecated)
 
     Example:
         class MyService:
@@ -60,7 +61,8 @@ class ConfigValue:
 
     Security:
         - decrypt=False (default) keeps secrets encrypted in memory
-        - decrypt=True auto-decrypts (use only for frequently-accessed secrets)
+        - decrypt=True returns immutable plaintext and is deprecated; use
+          LazySecret.reveal() for new code
     """
 
     def __init__(self, key: str, *, default: Any = _MISSING, decrypt: bool = False):
@@ -129,6 +131,12 @@ class ConfigValue:
         # Handle LazySecret
         if isinstance(value, LazySecret):
             if self.decrypt:
+                warnings.warn(
+                    "ConfigValue(..., decrypt=True) returns an immutable plaintext "
+                    "value; use LazySecret.reveal() instead",
+                    DeprecationWarning,
+                    stacklevel=2,
+                )
                 try:
                     value = value._reveal_str()  # Auto-decrypt
                 except Exception:
@@ -191,6 +199,12 @@ class ConfigValue:
         # Handle LazySecret
         if isinstance(value, LazySecret):
             if self.decrypt:
+                warnings.warn(
+                    "ConfigValue(..., decrypt=True) returns an immutable plaintext "
+                    "value; use LazySecret.reveal() instead",
+                    DeprecationWarning,
+                    stacklevel=2,
+                )
                 try:
                     value = value._reveal_str()  # Auto-decrypt
                 except Exception:

@@ -12,21 +12,22 @@ All patterns integrate with the existing `ConfigSingleton` and support type conv
 
 ## Design Philosophy
 
-### Zero-Trust Security
+### Secret-Safe Defaults
 
-LazySecret values remain encrypted in memory by default. Users must explicitly opt-in to auto-decryption via the `decrypt=True` parameter.
+LazySecret values remain encrypted in memory by default. New code should use
+`with secret.reveal() as buffer:` so the mutable buffer is wiped on exit.
 
 **decrypt=False (default)**:
 - Returns LazySecret object
 - Secret stays encrypted in memory
-- Must call `.get()` to decrypt
+- Must call `.reveal()` to decrypt safely
 - Minimizes exposure window
 
 **decrypt=True**:
-- Auto-decrypts at binding time
-- Plaintext stored in memory
-- More convenient for frequently-used secrets
-- Still better than plaintext YAML
+- Auto-decrypts at binding time into an immutable plaintext value
+- Emits `DeprecationWarning`
+- Retained only for compatibility; planned for removal in 2.0.0
+- Use the LazySecret directly and consume `reveal()` in new code
 
 ### Lazy Resolution (ConfigValue)
 
@@ -86,7 +87,7 @@ class ConfigValue:
         # Handle LazySecret
         if isinstance(value, LazySecret):
             if self.decrypt:
-                value = value.get()  # Auto-decrypt
+                value = value._reveal_str()  # Deprecated immutable plaintext
 
         # Type conversion
         if self._type_hint and value is not None:
@@ -111,7 +112,7 @@ ConfigSingleton.get() → Config instance
 Config.get("database.url", default=None)
      ↓
 isinstance(value, LazySecret)?
-  ├─ Yes + decrypt=True → value.get()
+  ├─ Yes + decrypt=True → value._reveal_str() (deprecated)
   ├─ Yes + decrypt=False → return LazySecret
   └─ No → continue
      ↓
@@ -494,19 +495,18 @@ Memory:
 ├─────────────────┤
 │ LazySecret      │
 │  _encrypted_value: "gAAA..."  (Fernet ciphertext)
-│  _decrypted_value: None       (Not yet decrypted)
-│  _key: "APP_SECRET_KEY"
+│  no plaintext cache
+│  no per-secret environment key
 └─────────────────┘
 ```
 
-**After .get() called on LazySecret**:
+**During `.reveal()`**:
 ```
 Memory:
 ┌─────────────────┐
 │ LazySecret      │
 │  _encrypted_value: "gAAA..."
-│  _decrypted_value: "actual_secret"  (Cached plaintext)
-│  _key: "APP_SECRET_KEY"
+│  SecretBuffer: mutable plaintext (wiped on exit)
 └─────────────────┘
 ```
 
@@ -517,7 +517,7 @@ Memory:
 │ ConfigValue     │  (Descriptor instance)
 ├─────────────────┤
 │ str (in obj.__dict__)
-│  "actual_secret"  (Plaintext immediately)
+│  "actual_secret"  (Immutable plaintext; deprecated)
 └─────────────────┘
 ```
 
@@ -525,8 +525,8 @@ Memory:
 
 | Approach | Memory State | Exposure Time | Use Case |
 |----------|--------------|---------------|----------|
-| `decrypt=False` | Encrypted | Minimal (only during .get()) | Rarely-accessed secrets (emergency keys) |
-| `decrypt=True` | Plaintext | Entire instance lifetime | Frequently-used secrets (DB passwords) |
+| `decrypt=False` | Encrypted | Minimal (only during `.reveal()`) | New code |
+| `decrypt=True` | Plaintext | Lifetime of returned application value | Legacy compatibility only |
 | Plaintext YAML | Plaintext | Forever | Non-secrets only |
 
 ### Decryption Error Handling
@@ -536,12 +536,12 @@ LazySecret decryption failures are wrapped with descriptor context:
 ```python
 if self.decrypt:
     try:
-        value = value.get()
+        value = value._reveal_str()
     except Exception:
         raise ConfigLoadError(
             f"Failed to decrypt LazySecret for key '{self.key}'\n"
             f"Descriptor: ConfigValue('{self.key}', decrypt=True) on {self._owner_name}.{self._attr_name}\n"
-            f"Hint: Check APP_SECRET_KEY environment variable"
+            f"Hint: Check the configured secret provider or decryptor"
         ) from None
 ```
 
