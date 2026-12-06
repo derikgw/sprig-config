@@ -134,6 +134,44 @@ grep -A 20 "name = \"urllib3\"" poetry.lock
 
 ## Updating Dependencies
 
+### Check PyPI for Upgrades
+
+Run the read-only report from `sprig-config-module`:
+
+```bash
+poetry run python scripts/check_dependency_upgrades.py
+
+# Also write a Markdown report (overwrites the named file)
+poetry run python scripts/check_dependency_upgrades.py -o dependency-upgrades.md
+```
+
+It compares direct runtime, development, and documentation dependencies with
+their versions in `poetry.lock`. For each dependency it reports the newest
+upgrade allowed by the declared constraint and the newest upgrade regardless
+of that constraint. It excludes prereleases, yanked releases, releases that do
+not support the Python interpreter running the script, and releases with
+vulnerabilities reported by PyPI. It also lists vulnerable versions it checked.
+
+The report checks PyPI's advisory data for direct dependencies only. An
+absence of reported vulnerabilities is not a security guarantee. Python
+compatibility is checked only for the current interpreter; platform support,
+the project's other supported Python versions, transitive dependencies, and
+whether Poetry can resolve the full dependency graph are not checked. Lookup
+failures cause a nonzero exit; they must not be interpreted as safe results.
+When an output file is requested, lookup failures are recorded in an explicitly
+incomplete report. A file-writing error also causes a nonzero exit.
+The report does not modify dependency files or install packages.
+
+The Markdown report separates runtime (`main`) dependencies from non-runtime
+groups such as `dev` and `docs`. Publishing changes to runtime dependency
+constraints requires a release; changes limited to non-runtime dependencies do
+not require a package release. Updating a lockfile alone does not change the
+published package's dependency requirements.
+
+Review constraint changes and run Poetry's resolver, tests, and `pip-audit`
+before adopting upgrades. The script contacts `pypi.org`, not supplemental
+package sources.
+
 ### Update a Specific Package
 
 ```bash
